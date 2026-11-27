@@ -1,17 +1,20 @@
-# Minimum-Time Racing Line Optimization using Sequential Convex Programming with Simulink-in-the-Loop Refinement
+# Receding-Horizon Racing Control with Limited Track Preview: A Model Predictive Control Study in Simulink
 
 **MathWorks Global Student Challenge 2026 | Category: Autonomous Vehicles | Project 208: Path Planning for Autonomous Race Cars**
 
-> Give the tool a car and a track. It computes the minimum-time racing line and speed profile, replays it in a Vehicle Dynamics Blockset simulation, measures how much lap time is lost between plan and execution, and refines the plan using that feedback.
+> A race car that only sees part of the track. We control it with Model Predictive Control (MPC) that plans a few seconds ahead from the measured vehicle state, executes the first input, and re-plans. We then measure how much lap time is lost when the track preview is limited and noisy, compared with a planner that knows the whole circuit, and whether the solver is fast enough for real time.
+
+> **Status (27 Nov 2026):** project direction revised from offline racing-line optimization (SCP) to receding-horizon control. `[TODO: confirm the three-layer structure and the prediction model (kinematic or dynamic) with our advisor, then remove this note.]`
 
 <!-- Replace with a real image/GIF once available -->
-![Hero: planned vs simulated racing line](docs/media/hero.gif)
+![Hero: MPC with limited preview vs full-map reference](docs/media/hero.gif)
 
 - Demo video: `[TODO: YouTube link, title tagged #GlobalStudentChallenge2026]`
 - Team: `[TODO: team name]` (Keiza, Jeni, Kael)
 - Institution: `[TODO]`
 - MATLAB release: `[TODO: e.g. R2025b]`
-- Required products: MATLAB, Simulink, Optimization Toolbox, Vehicle Dynamics Blockset
+- Required products: MATLAB, Simulink, Vehicle Dynamics Blockset, Optimization Toolbox
+- Model Predictive Control Toolbox: `[TODO: confirm campus licence. If unavailable, the linear MPC is built manually with quadprog.]`
 
 ---
 
@@ -27,151 +30,187 @@
 8. [Key Results](#8-key-results)
 9. [Repository Structure](#9-repository-structure)
 10. [Getting Started](#10-getting-started)
-11. [Limitations and Future Work](#11-limitations-and-future-work)
-12. [Team](#12-team)
-13. [References](#13-references)
+11. [Milestones and Decision Points](#11-milestones-and-decision-points)
+12. [Limitations and Future Work](#12-limitations-and-future-work)
+13. [Team](#13-team)
+14. [References](#14-references)
 
 ---
 
 ## 1. Problem Statement
 
-The fastest way around a circuit depends on both the track and the car. In autonomous racing, a planner usually computes a racing line and speed profile offline using a simplified vehicle model, and a controller then tries to follow it. Two problems follow:
+Most racing-line planners, including many Project 208 submissions, compute the line once, offline, from a complete and exact map of the circuit. A real autonomous car does not have this bird's-eye view. It perceives the track a limited distance ahead, its measurements are noisy, its model of the tyres is uncertain, and its controller must decide within a few milliseconds.
 
-1. **Proxy objectives.** Many fast planners minimize curvature as a stand-in for lap time. This ignores how acceleration, braking, drag, and downforce shape the best line for a given vehicle.
-2. **The plan-to-execution gap.** A plan made with a simple model is rarely driven exactly as planned. The car runs wide, loses speed, or is slower than predicted, and this loss is usually not fed back into the plan.
+This project treats racing as a **closed-loop control problem** rather than an offline planning problem:
 
-**Goal:** build a reproducible MATLAB/Simulink toolchain that
+- The car is controlled by MPC: at every control step it predicts the vehicle motion over a short horizon, optimizes the inputs subject to steering, grip, and track limits, applies only the first input, and repeats from the newly measured state.
+- The MPC is given only the track inside a **preview window** of length `L` ahead of the car.
 
-- computes a minimum-time racing line and speed profile for a user-defined vehicle and track,
-- replays the plan in a higher-fidelity Simulink vehicle model with a path-following controller,
-- quantifies the gap between planned and simulated lap time, and
-- uses the simulation result to refine the plan, reporting whether the simulated lap time actually improves.
+**Research question:** How much lap time and safety margin are lost when track preview is limited and measurements are noisy, compared with a reference that knows the full track, and what keeps the solver fast enough for real-time control?
+
+**Goal:** a reproducible MATLAB/Simulink toolchain that
+
+- simulates a race car in Vehicle Dynamics Blockset under a classical baseline controller and under MPC,
+- restricts the track information available to the controller to a configurable preview distance, with optional sensor noise,
+- compares lap time, tracking error, off-track events, and per-step solve time against a full-map reference, and
+- reports where the approach fails as well as where it works.
 
 ## 2. Contribution and Positioning
 
-We do not claim a new optimization theory. Minimum-time racing line optimization, convex speed profiles, and sequential convex programming are established. Our contribution is a combination, implemented and evaluated in the MathWorks toolchain:
+We do not claim a new control theory. MPC for autonomous racing, including contouring-style formulations that maximize progress along the track (MPCC), is well studied. Our contribution is a measured study, implemented in the MathWorks toolchain:
 
-1. **A MATLAB-native implementation** of minimum-time racing line optimization built on Optimization Toolbox solvers, with open code and reproducible experiments.
-2. **Simulink-in-the-loop refinement:** a procedure that uses closed-loop results from Vehicle Dynamics Blockset to correct the planning limits and re-plan, with an ablation showing its effect.
-3. **Quantified plan-to-execution gap** across vehicles and tracks, rather than only planned lap times.
-4. **An experiment design that tests, rather than assumes,** how the optimal line changes with vehicle parameter ratios (Section 7).
+1. **A MATLAB/Simulink implementation** of racing MPC on a Vehicle Dynamics Blockset plant, built in layers from a classical baseline to limited-preview MPC, with open code and reproducible experiments.
+2. **Quantified cost of limited preview:** lap time and off-track events as a function of preview distance, against a full-map reference that acts as a performance bound.
+3. **Robustness study:** sensor noise and friction-coefficient mismatch between the prediction model and the plant.
+4. **Real-time feasibility:** per-step solve time compared with the control period, reported as a result rather than assumed.
 
 ### Prior work we build on and compare against
 
-| | Earlier Project 208 submissions (as described in their READMEs) | TUMFTM open-source tools | Sequential convex min-lap-time paper (TU/e, 2025) | **This work** |
+| | Earlier Project 208 submissions (as described in their READMEs) | TUMFTM open-source tools | MPCC racing literature (e.g. Liniger et al.) | **This work** |
 |---|---|---|---|---|
-| Path objective | Min curvature, shortest path, or hand-tuned compromise | Shortest path, min curvature (iterative), min time | Minimum lap time with free trajectory | Min curvature initialization, then minimum lap time |
-| Platform | MATLAB / Simulink | Python | MATLAB with YALMIP and ECOS | MATLAB with Optimization Toolbox, Simulink |
-| Closed-loop validation | Varies (Stanley or pure pursuit in some) | Not the focus | Not described | Vehicle Dynamics Blockset with a path-following controller |
-| Execution results fed back into the plan | Not described | Not described | Not described | Yes (Stage 4) |
-| Reusable app | Not described | Command-line scripts | Research code | App Designer front end |
+| Main approach | Offline racing line (min curvature, shortest path, or compromise) | Offline racing line (min curvature, min time) | Online MPC maximizing progress | Online MPC, from tracking MPC to progress-maximizing MPC |
+| Track knowledge | Full map | Full map | `[TODO: check per paper]` | Limited preview window, varied in experiments |
+| Platform | MATLAB / Simulink | Python | `[TODO: check per paper]` | MATLAB, Simulink, Vehicle Dynamics Blockset |
+| Robustness to noise and model mismatch | Not described | Not the focus | `[TODO: check per paper]` | Measured (E3, E4) |
+| Solve time reported against control period | Not described | Not applicable (offline) | `[TODO: check per paper]` | Yes (E5) |
 
-The comparison reflects what the sources describe; it is not a line-by-line review of their code, and the table may omit features. To our knowledge, among Project 208 submissions this combination has not been reported, but related ideas exist elsewhere in the literature.
+The comparison reflects what the sources describe; it is not a line-by-line review of their code, and the table may omit features.
 
-`[TODO before submission: read arXiv:2602.15642 and arXiv:2601.21027 (execution-feedback trajectory optimization) and position this work against them in docs/literature.md.]`
+`[TODO before submission: complete the literature search on racing MPC, MPCC, and limited-preview control in docs/literature.md, fill the TODO cells above, and state the gap honestly. Novelty is expected to be moderate.]`
 
 ## 3. Mapping to Project 208
 
 | # | Project 208 suggested step | Our implementation | Owner |
 |---|---|---|---|
-| 1 | Research optimization-based path planning | `docs/literature.md` | Keiza |
-| 2 | Define a basic bicycle vehicle model | Parametric point-mass and friction-ellipse planner model (`+vehicle/`); single-track model in Simulink | Kael |
+| 1 | Research optimization-based path planning | `docs/literature.md` (offline planning and racing MPC) | Keiza |
+| 2 | Define a basic bicycle vehicle model | Bicycle model as MPC prediction model (`+mpc/`); Vehicle Dynamics Blockset vehicle as plant | Kael |
 | 3 | Create or import a racetrack | CSV importer (TUMFTM format) and Driving Scenario Designer tracks | Jeni |
-| 4 | Generate a minimum-time velocity profile | Fixed-path convex speed optimization, cross-checked by a forward-backward pass | Keiza |
-| 5 | Formulate an optimization problem | Iterative QP (min curvature), then sequential convex programming (min time) | Keiza |
-| 6 | 2D visualization in real time | App Designer app with speed-coloured line and animation | Jeni |
-| 7 | Test robustness on different racetracks | Benchmark suite of `[TODO: N]` tracks | Jeni, Keiza |
-| A1 | Advanced: Vehicle Dynamics Blockset | Core of this project: replay and refinement (Stages 3 and 4) | Kael |
+| 4 | Generate a minimum-time velocity profile | Forward-backward speed profile on the full-map reference line (Layer 0) | Keiza |
+| 5 | Formulate an optimization problem | Min-curvature QP (Layer 0); one QP per control step in linear MPC (Layers 2 and 3) | Keiza |
+| 6 | 2D visualization in real time | Animation of the car, its preview window, and the MPC predicted trajectory | Jeni |
+| 7 | Test robustness on different racetracks | Benchmark suite of at least three tracks with different character (E6) | Jeni, Keiza |
+| A1 | Advanced: Vehicle Dynamics Blockset | Plant for all closed-loop simulations | Kael |
 | A1 | Advanced: obstacles | Out of scope (future work) | n/a |
 | A2 | Advanced: Simscape and battery | Out of scope (future work) | n/a |
 
 ## 4. Solution Approach
 
-The pipeline has four stages.
+The system is built in four layers. Each layer must work before the next starts, so a complete submission exists even if the highest layer is not finished.
+
+| Layer | Content | Role |
+|---|---|---|
+| 0. Reference | Full-map racing line (min-curvature QP) and speed profile (forward-backward pass) | Performance bound and reference trajectory. Not the core. |
+| 1. Classical baseline | Pure pursuit or Stanley for steering, PI for speed, in Simulink with Vehicle Dynamics Blockset | Working foundation and comparison point for MPC |
+| 2. Linear tracking MPC (core) | Bicycle prediction model, one QP per control step, steering and tyre-force limits, follows the reference within the horizon | Closed-loop MPC framework |
+| 3. Limited-preview MPC (stretch goal) | Car sees only `L` m of track ahead and maximizes progress inside that window (MPCC-style) | Answers the question of racing without a perfect map |
 
 ```
-Track + Vehicle  ->  Stage 1: min-curvature line  ->  Stage 2: min-time line + speed profile
-                                                              |
-                          Stage 4: refine limits, re-plan  <-  Stage 3: Simulink closed-loop replay
+          Track map ──> Preview window (length L, optional noise)
+                                     |
+ measured state ──> MPC: predict over horizon, optimize inputs ──> first input
+       ^                                                                |
+       └────────────── Vehicle Dynamics Blockset plant <────────────────┘
 ```
 
-### 4.1 Planner vehicle model
+Nonlinear MPC (for example `nlmpc`, or sequential convex iterations inside each control step) is an optional extension only if Layer 3 works and our advisor recommends it.
 
-A parametrized point-mass model with a friction ellipse and aerodynamics:
+### 4.1 Vehicle models
+
+**Plant (Simulink):** Vehicle Dynamics Blockset vehicle model `[TODO: specify the exact block / model]`. This is the "real car" in every experiment.
+
+**Prediction model (MPC):** bicycle model in path (Frenet) coordinates.
+
+| | Kinematic bicycle | Dynamic bicycle |
+|---|---|---|
+| States | lateral error `e_y`, heading error `e_psi`, speed `v` | adds lateral velocity and yaw rate |
+| Tyres | none (slip ignored) | linear or simplified tyre model |
+| Valid at | low to moderate lateral acceleration | closer to the grip limit |
+| Solver cost | lower | higher |
+
+`[TODO: choose kinematic or dynamic after advisor consultation; record the decision and reason here.]`
+
+**Vehicle parameters** (shared between plant and prediction model where possible):
 
 | Parameter | Symbol |
 |---|---|
 | Mass | `m` |
+| Yaw inertia | `Iz` |
+| Distances CG to front and rear axle | `lf`, `lr` |
 | Tyre friction coefficient | `mu` |
-| Max drive force / engine power | `F_drive_max`, `P_max` |
-| Max braking force | `F_brake_max` |
-| Drag area | `CdA` |
-| Downforce area | `ClA` |
+| Cornering stiffness (dynamic model) | `Cf`, `Cr` |
+| Max drive and braking force | `F_drive_max`, `F_brake_max` |
+| Drag and downforce area | `CdA`, `ClA` |
+| Max steering angle and rate | `delta_max`, `ddelta_max` |
 | Vehicle width | `w` |
-| Air density | `rho` |
 
-Available grip grows with speed through downforce: `F_grip(v) = mu * (m*g + 0.5*rho*ClA*v^2)`.
-
-For vehicle comparisons we report ratios as well as raw parameters, with the reference speed stated: power-to-weight `P_max/m`, downforce-to-weight `0.5*rho*ClA*v_ref^2/(m*g)`, drag-to-weight `0.5*rho*CdA*v_ref^2/(m*g)`, and longitudinal-to-lateral acceleration capability at a stated speed.
-
-### 4.2 Track representation
+### 4.2 Track representation and preview window
 
 - Input: `x, y, w_right, w_left` (TUMFTM Race Track Database format) or tracks exported from Driving Scenario Designer.
-- Smoothing and spline resampling to `N` points, with arc length `s` and normal vectors.
-- Decision variable: lateral offset from the centerline at each point, bounded by the track width minus half the vehicle width. The first and last points are tied so the line closes.
+- Smoothing and spline resampling, with arc length `s`, curvature, and normal vectors.
+- **Preview window:** at each control step the controller receives only the centerline, curvature, and track widths for `s` in `[s_car, s_car + L]`. Everything beyond `L` is unknown to the controller.
+- **Sensor noise (optional):** Gaussian noise on measured position and heading, and on the track boundaries inside the window, with configurable standard deviation.
 
-### 4.3 Stage 1: minimum-curvature initialization
+### 4.3 Layer 0: full-map reference
 
-A quadratic program (`quadprog`) minimizes the squared discrete curvature of the line within the track bounds. This gives a smooth, feasible starting line and serves as the first comparison baseline. The first version ignores the cross term in the curvature expression; an iterative re-linearization around the previous solution (as in Heilmeier et al.) is applied to reduce the resulting error.
+- Minimum-curvature line from a QP (`quadprog`), with iterative re-linearization as in Heilmeier et al.
+- Speed profile on that line from a forward-backward pass under a friction-ellipse limit.
+- Used as (a) the reference trajectory for Layers 1 and 2 and (b) the full-knowledge performance bound in the experiments.
 
-### 4.4 Stage 2: minimum-time line and speed profile
+### 4.4 Layer 1: classical baseline
 
-- **Speed profile on a fixed line.** Using `b = v^2`, longitudinal acceleration becomes `b'/2` and lateral acceleration becomes `kappa*b` (Lipp and Boyd). The friction-ellipse constraint is second-order conic, and the drag term is linear in `b`.
-- **Power limit.** A power limit is linear in the wheel force and the lethargy `dt/ds = 1/v`, not in `b`. We therefore follow the kinetic-energy and lethargy formulation of van den Eshof et al. for the combined problem. `[TODO: verify that every constraint in our final model is convex, and document the formulation in docs/formulation.md.]`
-- **Reference check.** A forward-backward pass computes a speed profile for the same line; the two must agree within a stated tolerance before the solver is trusted.
-- **Line update.** The nonconvex terms (curvature coupling with speed, arc-length change) are linearized around the previous iterate, giving a convex subproblem solved with `coneprog` (SOCP) or `quadprog`/`linprog` where sufficient. Iterations stop when the lap-time improvement falls below a tolerance. The best iterate is kept, and a trust region is added if iterations diverge.
+- Lateral control: `[TODO: pure pursuit or Stanley]`.
+- Longitudinal control: PI controller with feedforward from the reference speed profile.
+- Logged: speed `v(s)`, lateral error `e_y(s)`, off-track events, lap time `T_lap`.
 
-`[TODO: decide by 31 Jan 2027 whether the final method is SCP (coneprog) or the iterative-QP fallback. Record the decision and the reason here.]`
+### 4.5 Layer 2: linear tracking MPC
 
-### 4.5 Stage 3: Simulink closed-loop replay
+At each control step `k` with period `Ts`:
 
-- Plant: a Vehicle Dynamics Blockset vehicle model `[TODO: specify the exact block / model]`, parametrized with the same mass, aerodynamic, and power parameters as the planner. Differences that remain (load transfer, tyre behaviour, yaw dynamics) are what make the gap measurable.
-- Controller: lateral control by `[TODO: pure pursuit or Stanley]` and longitudinal control by `[TODO: PI controller with feedforward from the planned speed profile]`.
-- Logged outputs: simulated speed `v_sim(s)`, lateral deviation `e(s)`, off-track events, and simulated lap time `T_sim`.
-- Reported metrics: planned lap time `T_plan`, `T_sim`, the gap `T_sim - T_plan`, maximum lateral deviation, and number of off-track events.
+1. Measure the state and project it onto the track to get `s`, `e_y`, `e_psi`, `v`.
+2. Linearize and discretize the prediction model around the reference (or the shifted previous solution) over a horizon of `N` steps.
+3. Solve one QP:
+   - Cost: weighted tracking error to the reference, input effort, and input rate (`Q`, `R`, `S` weights).
+   - Constraints: steering angle and rate limits, acceleration limits, a linearized (polygonal) friction-ellipse limit, and track bounds `-(w_right - w/2) <= e_y <= (w_left - w/2)`.
+4. Apply the first input; shift the solution as the warm start for the next step.
 
-### 4.6 Stage 4: Simulink-in-the-loop refinement
+Implementation: Model Predictive Control Toolbox (`mpc` object or Adaptive/Linear Time-Varying MPC blocks in Simulink) if licensed; otherwise a manual condensed QP with `quadprog` in a MATLAB Function block. `[TODO: record which was used.]`
 
-The idea is to let simulation results correct the limits the planner assumed.
+### 4.6 Layer 3: limited-preview MPC (stretch goal)
 
-1. Divide the track into segments (for example, corners and the straights between them).
-2. For each segment, compare simulated and planned speed, and record the lateral deviation.
-3. Where the car is slower than planned or runs wide, reduce the planner's usable acceleration limits for that segment by a factor `gamma_j` in `(0, 1]`, and optionally increase the track-boundary margin by the observed deviation.
-4. Re-plan with the adjusted limits (Stage 2) and replay (Stage 3).
-5. Repeat until the improvement in `T_sim` falls below a tolerance or a maximum number of iterations is reached. Keep the iterate with the best `T_sim` that has no off-track events.
+- No precomputed racing line is given. The MPC receives only the track inside the preview window.
+- Cost: maximize progress `s` at the end of the horizon, with penalties on contouring and lag error and on input effort (MPCC-style, following Liniger et al.).
+- Constraints: same as Layer 2, with track bounds built only from the visible window. The horizon is clipped so predictions never extend beyond `L`.
+- A terminal speed limit at the end of the window ensures the car can still stop or slow down for whatever lies beyond it. `[TODO: decide the terminal constraint and document it in docs/formulation.md.]`
 
-This is a hypothesis to test, not a guaranteed improvement. Experiment E6 compares simulated lap time with and without refinement, and we report the result whichever way it goes.
+### 4.7 Metrics
 
-`[TODO: finalize the update rule for gamma_j and the stopping tolerance after the first Simulink replay.]`
+| Metric | Meaning |
+|---|---|
+| `T_lap` | Simulated lap time |
+| `T_lap - T_ref` | Lap time lost relative to the full-map reference |
+| `max |e_y|`, RMS `e_y` | Lateral tracking error (Layers 1 and 2) |
+| Off-track events | Count of boundary violations by the plant |
+| Solve time per step (median, max) | Compared with control period `Ts` |
+| Solver failures | Infeasible or iteration-limit QPs per lap |
 
-### 4.7 Validation checks
+### 4.8 Validation checks
 
-- Forward-backward pass versus convex speed profile (must agree).
-- Hand-calculated lap time on a simple oval (analytic check).
-- Lap time on a shared real circuit compared against published values and the TUMFTM reference line, with differences in vehicle parameters stated.
-- Unit tests for units and signs (m/s versus km/h, left versus right).
+- Forward-backward speed profile on a simple oval checked against a hand-calculated lap time.
+- Prediction model versus plant: open-loop comparison of the bicycle model and the Vehicle Dynamics Blockset vehicle for the same inputs.
+- MPC with full preview and no noise should approach the Layer 0 reference; a large gap indicates a bug or a model limit, and is investigated before other experiments.
+- Unit tests for units and signs (m/s versus km/h, left versus right, radians versus degrees).
 
 ## 5. How MATLAB and Simulink Were Used
 
 | Product | Used for |
 |---|---|
-| MATLAB | Track processing, vehicle model, experiment scripts, plots, animation |
-| Optimization Toolbox | `quadprog` (min curvature), `coneprog` and `linprog` (convex subproblems), `fmincon` (comparison baseline) |
-| Simulink | Closed-loop simulation harness, controller, logging |
-| Vehicle Dynamics Blockset | Higher-fidelity vehicle model used to replay and refine the plan |
+| MATLAB | Track processing, preview extraction, experiment scripts, plots, animation |
+| Simulink | Closed-loop simulation harness, controllers, sensor model, logging |
+| Vehicle Dynamics Blockset | Vehicle plant for all closed-loop experiments |
+| Model Predictive Control Toolbox | MPC design and Simulink MPC blocks `[TODO: used / not available]` |
+| Optimization Toolbox | `quadprog` for the min-curvature reference and, if needed, the manual MPC QP |
 | Driving Scenario Designer | Importing or building tracks `[TODO: used / not used]` |
-| App Designer | Interactive front end |
-| Global Optimization Toolbox | Optional comparison with a genetic algorithm (`ga`) `[TODO: included / excluded]` |
+| App Designer | Interactive front end `[TODO: included / excluded]` |
 
 ## 6. How Generative AI Was Used
 
@@ -184,8 +223,9 @@ This is a hypothesis to test, not a guaranteed improvement. Experiment E6 compar
 | Stage | How AI was used | How we verified the output |
 |---|---|---|
 | Literature review | Summarizing papers, finding related work | Checked titles, authors, venues, and DOIs against the original sources |
-| Planning and design | Discussing formulations and project scope | Compared against papers and tested on small examples |
-| Code | Drafting MATLAB functions and tests | Unit tests, hand calculations, comparison with the forward-backward reference |
+| Project scope revision | Proposing the shift from offline SCP to MPC with limited preview after advisor feedback, and explaining MPC concepts | Discussed with our advisor `[TODO: record outcome]`; checked against MPC textbooks |
+| Planning and design | Discussing formulations, cost functions, and constraints | Compared against papers and tested on small examples |
+| Code | Drafting MATLAB functions and tests | Unit tests, hand calculations, comparison with the full-map reference |
 | Simulink | `[TODO]` | `[TODO]` |
 | Debugging | Explaining errors and proposing fixes | Reproduced the bug, checked the fix with a test |
 | Documentation | Drafting and editing README text | Team review against the actual results |
@@ -201,89 +241,78 @@ This is a hypothesis to test, not a guaranteed improvement. Experiment E6 compar
 `[Keep only the entries that match your own log, and add your own.]`
 
 - A reference list drafted by AI contained a wrong venue for one paper (the sequential two-step algorithm); the error was found and corrected during a source check.
-- An AI explanation of how vehicle characteristics change the optimal racing line was inconsistent with vehicle-dynamics reasoning; the team revised it, and the claim is now stated as a hypothesis that Experiment E1 and the scaling control E3 test.
+- In the earlier offline-planning version of the project, an AI explanation of how vehicle characteristics change the optimal racing line was inconsistent with vehicle-dynamics reasoning; the team revised it into a testable hypothesis.
 - `[TODO: add code or Simulink errors from docs/genai_log.md]`
 
 Full record: [`docs/genai_log.md`](docs/genai_log.md).
 
 ## 7. Experiments
 
-All tables show planned results; values are filled from the scripts in `experiments/`.
+All tables show planned results; values are filled from the scripts in `experiments/`. Controller settings (weights, horizon, `Ts`) are reported with every result.
 
-**E1: One track, three vehicles.** Vehicles are defined by relative capability. Exact values are in `experiments/config/`.
+**E1: Baseline versus MPC.** Same track and vehicle, full preview, no noise.
 
-| Vehicle | Parameter relationship | Hypothesis to test |
-|---|---|---|
-| Car A | Low power relative to grip, modest aerodynamics | Line closer to minimum curvature |
-| Car B | High power relative to grip, little downforce | More squaring-off and early throttle on corner exit |
-| Car C | High downforce relative to weight | Speed-dependent line: fast corners differ from slow corners |
+| Controller | Lap time (s) | RMS `e_y` (m) | Max `e_y` (m) | Off-track events | Median / max solve time (ms) |
+|---|---|---|---|---|---|
+| Layer 0 reference (planned) | `[TBD]` | n/a | n/a | n/a | n/a |
+| Layer 1: pure pursuit / Stanley + PI | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | n/a |
+| Layer 2: tracking MPC | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| Layer 3: limited-preview MPC | `[TBD]` | n/a | n/a | `[TBD]` | `[TBD]` |
 
-These hypotheses follow from the friction-ellipse trade-off between cornering and acceleration. They may be wrong, and the results section states whether the observed lines agree.
+**E2: Preview distance.** Vary `L` (for example 20, 40, 80 m, and full map). Report lap time, lap time lost against the reference, and off-track events. Hypothesis: lap time degrades as `L` falls below the braking distance from top speed. This may be wrong, and the results state whether it holds.
 
-**E2: Cross-evaluation.** Each car is driven on each car's optimized line. If the line is vehicle-specific, the diagonal should be fastest in each row, subject to convergence and model limits.
-
-| Lap time (s) | Line of Car A | Line of Car B | Line of Car C |
+| Preview `L` (m) | Lap time (s) | Lost vs. reference (s) | Off-track events |
 |---|---|---|---|
-| Car A | `[TBD]` | `[TBD]` | `[TBD]` |
-| Car B | `[TBD]` | `[TBD]` | `[TBD]` |
-| Car C | `[TBD]` | `[TBD]` | `[TBD]` |
+| 20 | `[TBD]` | `[TBD]` | `[TBD]` |
+| 40 | `[TBD]` | `[TBD]` | `[TBD]` |
+| 80 | `[TBD]` | `[TBD]` | `[TBD]` |
+| Full map | `[TBD]` | `[TBD]` | `[TBD]` |
 
-**E3: Scaling control.** Multiply grip, drive-force, and braking-force limits by the same factor. Under idealized scaling the optimal line should not change. We test this to avoid attributing line changes to "more grip" alone.
+**E3: Sensor noise.** Noise on position, heading, and track boundaries at `[TODO: levels]`. Report lap time, tracking error, and off-track events for baseline and MPC.
 
-**E4: Baseline comparison.** Centerline, shortest path, minimum curvature, and our method, per vehicle.
+**E4: Friction mismatch.** Prediction model uses `mu` off by `[TODO: e.g. +/-10%]` from the plant. Report lap time and off-track events.
 
-| Method | Planned lap time (s) | Simulated lap time (s) | Improvement vs. centerline |
-|---|---|---|---|
-| Centerline | `[TBD]` | `[TBD]` | n/a |
-| Shortest path | `[TBD]` | `[TBD]` | `[TBD]` |
-| Minimum curvature | `[TBD]` | `[TBD]` | `[TBD]` |
-| **Ours (Stage 2)** | `[TBD]` | `[TBD]` | `[TBD]` |
-| **Ours (after Stage 4)** | `[TBD]` | `[TBD]` | `[TBD]` |
+**E5: Real-time feasibility.** Solve time per step against control period `Ts` for different horizon lengths `N` and prediction models. Report the share of steps that exceed `Ts`, with the machine stated.
 
-**E5: Sensitivity to friction.** Optimize for `mu` and simulate with `mu` off by `[TODO: for example +/-10%]`. Report lap-time change and off-track events.
+**E6: Robustness across tracks.**
 
-**E6: Effect of Simulink-in-the-loop refinement.** Simulated lap time per refinement iteration, with and without refinement, plus the convergence plot. Negative or neutral results are reported.
-
-**E7: Decision study.** For one track and base vehicle, compare the lap-time gain from `[TODO: +X% power]` versus `[TODO: +Y% downforce]`, with the assumptions stated.
-
-**E8: Robustness across tracks.**
-
-| Track | Character | Length (m) | Converged | Planned lap (s) | Simulated lap (s) | Compute time (s) |
+| Track | Character | Length (m) | Baseline lap (s) | MPC lap (s) | Reference lap (s) | Off-track events |
 |---|---|---|---|---|---|---|
 | `[TODO]` | Oval / fast | | | | | |
 | `[TODO]` | Hairpin-heavy | | | | | |
 | `[TODO]` | Technical / mixed | | | | | |
-| `[TODO]` | Real circuit | | | | | |
 
 ## 8. Key Results
 
 > Fill this section with final figures, GIFs, and tables. Every claim of improvement must have a number next to it, and every number must be reproducible from `main.m` or a script in `experiments/`.
 
-- Racing lines for the three vehicles, with ratios and reference speed stated
-- Speed profiles `v(s)` for planned versus simulated
-- Plan-to-execution gap per vehicle and track
-- Refinement convergence (E6)
-- Cross-evaluation matrix (E2) and baseline comparison (E4)
-- Whether observed line changes agree with or contradict the hypotheses in E1
+- Baseline versus MPC comparison (E1)
+- Lap time lost as a function of preview distance (E2)
+- Effect of noise and friction mismatch (E3, E4)
+- Solve time against control period (E5)
+- Results across tracks (E6)
+- Animation of the car with its preview window and the MPC predicted trajectory
+- Whether the hypotheses held, including negative results
 
 ## 9. Repository Structure
 
 ```
 .
 ├── README.md
-├── main.m                      % runs the full pipeline from scratch
-├── app/                        % App Designer application
-├── +track/                     % loading, smoothing, resampling, normals
-├── +vehicle/                   % parameter structs, presets, ratios
-├── +optim/                     % min-curvature QP, speed profile, SCP, refinement loop
+├── main.m                      % runs baseline and MPC on one track from scratch
+├── +track/                     % loading, smoothing, resampling, normals, Frenet projection
+├── +vehicle/                   % parameter structs and presets
+├── +reference/                 % Layer 0: min-curvature QP, forward-backward speed profile
+├── +mpc/                       % prediction models, QP setup, MPC configuration
+├── +sensing/                   % preview window extraction and noise models
 ├── +viz/                       % plots and animation
-├── simulink/                   % Vehicle Dynamics Blockset model, controller, run scripts
-├── experiments/                % E1-E8 scripts and configuration
+├── simulink/                   % Vehicle Dynamics Blockset harness, controllers, run scripts
+├── experiments/                % E1-E6 scripts and configuration
 ├── tracks/                     % example tracks (CSV) and data sources
 ├── tests/                      % unit tests and regression checks
 └── docs/
     ├── literature.md
-    ├── formulation.md
+    ├── formulation.md          % MPC cost, constraints, terminal condition
     ├── genai_log.md            % generative AI usage log
     └── media/
 ```
@@ -292,59 +321,71 @@ These hypotheses follow from the friction-ellipse trade-off between cornering an
 
 | From to | Structure |
 |---|---|
-| Track to Optimizer | `x_c, y_c, w_left, w_right, normal, s` |
-| Vehicle to Optimizer | `m, mu, g, F_drive_max, P_max, F_brake_max, CdA, ClA, rho, width` |
-| Optimizer to Simulink and Visualization | `x, y, s, kappa, v, t, lapTime` |
-| Simulink to Optimizer | `s, v_sim, e_lat, T_sim, offTrackFlag` |
+| Track to Reference and Sensing | `x_c, y_c, w_left, w_right, normal, s, kappa` |
+| Sensing to MPC (each step) | `s_window, kappa_window, w_left_window, w_right_window` (length `L`) and measured state |
+| Vehicle to Reference and MPC | `m, Iz, lf, lr, mu, Cf, Cr, F_drive_max, F_brake_max, CdA, ClA, delta_max, ddelta_max, width` |
+| Reference to Controllers | `s, x, y, kappa, v_ref, T_ref` |
+| Simulink to Analysis | `t, s, v, e_y, e_psi, delta, a, solveTime, offTrackFlag, T_lap` |
 
 ## 10. Getting Started
 
-**Requirements:** MATLAB `[TODO: release]`, Simulink, Optimization Toolbox, Vehicle Dynamics Blockset. Optional: Global Optimization Toolbox, Driving Scenario Designer.
+**Requirements:** MATLAB `[TODO: release]`, Simulink, Vehicle Dynamics Blockset, Optimization Toolbox. Recommended: Model Predictive Control Toolbox. Optional: Driving Scenario Designer.
 
 ```matlab
 % 1. Clone the repository and open the project folder in MATLAB
-% 2. Run the full pipeline (one track, three vehicles, Simulink replay)
+% 2. Run baseline and MPC on the default track
 main
 
-% 3. Or launch the interactive app
-app.RacingLineApp
+% 3. Run a single experiment
+run(fullfile('experiments', 'E2_preview_distance.m'))
 ```
 
-To use your own data, provide a vehicle struct (Section 4.1) and a track CSV with columns `x, y, w_right, w_left` (meters). Random seeds, solver tolerances, and tested MATLAB releases are recorded in `experiments/config/`. `[TODO: add expected run time on a stated machine.]`
+To use your own data, provide a vehicle struct (Section 4.1) and a track CSV with columns `x, y, w_right, w_left` (meters). Random seeds, noise levels, controller settings, and tested MATLAB releases are recorded in `experiments/config/`. `[TODO: add expected run time on a stated machine.]`
 
-## 11. Limitations and Future Work
+## 11. Milestones and Decision Points
 
-- The planner uses a point-mass model with constant `mu`: no load transfer, non-linear tyre behaviour, or yaw dynamics. The Simulink replay quantifies part of this gap but is itself a simplified representation of a real car.
-- Refinement is a heuristic correction of planning limits, with no optimality guarantee. Its benefit is measured in E6, not assumed.
-- Results depend on the chosen controller and its tuning. Controller settings are reported with the results.
-- Track data are assumed perfectly known, with flat and level surfaces.
-- Future work: static and moving obstacles, battery and energy-aware optimization with Simscape, cone-defined tracks for Formula Student Driverless, load-dependent tyre grip in the planner.
+| Date | Milestone | If not met |
+|---|---|---|
+| `[TODO: ~11 Dec 2026]` | One track, Vehicle Dynamics Blockset plant, Layer 1 baseline running with measured lap time | Simplify the plant or track before adding MPC |
+| 31 Dec 2026 | Layer 2 linear MPC following the reference in closed loop | Fall back to MPC Toolbox defaults or a kinematic model |
+| 31 Jan 2027 | Layer 3 limited-preview MPC running | Lock Layers 1 and 2 as the submission; run E2-E4 with tracking MPC on a truncated reference; state the limitation |
+| `[TODO: submission deadline]` | Experiments, README results, video | n/a |
 
-## 12. Team
+## 12. Limitations and Future Work
+
+- The plant is a simulation model, not a real car. Results show relative trends between controllers and preview distances, not real-world lap times.
+- The linear MPC relies on linearization around a reference or previous solution; behaviour far from that point, especially at the grip limit, may degrade.
+- Preview is modelled as an exact map window plus noise, not as a perception pipeline from camera or lidar data.
+- Results depend on controller tuning and on the computer used for timing. Settings and hardware are reported with the results.
+- Track surfaces are flat and level, with constant `mu` along the lap.
+- Future work: nonlinear MPC (`nlmpc` or sequential convex iterations per step), learning the friction limit online, perception-based track boundaries (for example cones in Formula Student Driverless), obstacles and other cars, energy-aware control with Simscape.
+
+## 13. Team
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| **Keiza** | Path Planning and Optimization Lead | Literature review, min-curvature QP, convex speed profile, SCP, refinement loop, convergence analysis |
-| **Jeni** | Track, Simulation and Visualization Lead | Track import and processing, multi-track suite, App Designer front end, animation, experiment scripts and figures |
-| **Kael** | Vehicle Model and Control Lead | Vehicle parameter sets, Vehicle Dynamics Blockset model, controller, closed-loop logging and validation |
+| **Kael** | Vehicle Model and Control Lead | Vehicle Dynamics Blockset plant, Simulink harness, Layer 1 baseline, MPC implementation in Simulink, closed-loop validation |
+| **Keiza** | MPC Formulation and Reference Lead | Literature review, MPC cost, constraints and horizon, Layer 0 reference, solve-time and results analysis |
+| **Jeni** | Track, Sensing and Experiments Lead | Track import and processing, preview window and noise models, experiment scripts, visualization and animation, documentation |
 | All | | `docs/genai_log.md` entries, testing on a second machine, video |
 
-## 13. References
+## 14. References
 
-1. A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, "Minimum curvature trajectory planning and control for an autonomous race car," *Vehicle System Dynamics*, vol. 58, no. 10, 2020. DOI: 10.1080/00423114.2019.1631455
-   *Used for: min-curvature QP, iterative re-linearization, forward-backward speed profile.*
-2. T. Lipp and S. Boyd, "Minimum-time speed optimisation over a fixed path," *International Journal of Control*, vol. 87, no. 6, pp. 1297-1311, 2014. DOI: 10.1080/00207179.2013.875224
-   *Used for: convex fixed-path speed optimization.*
-3. E. van den Eshof, J. van Kampen, and M. Salazar, "A computationally efficient framework for free-trajectory minimum-lap-time optimization of racing cars," arXiv:2511.13522, 2025.
-   *Used for: sequential convex formulation of minimum-lap-time with free trajectory; main comparison point for our Stage 2.*
-4. N. R. Kapania, J. Subosits, and J. C. Gerdes, "A sequential two-step algorithm for fast generation of vehicle racing trajectories," *ASME Dynamic Systems and Control Conference*, 2015. arXiv:1902.00606
-   *Used for: alternating speed-profile and path steps. In that work the path step minimizes curvature under a fixed speed profile.*
-5. F. Braghin, F. Cheli, S. Melzi, and E. Sabbioni, "Race driver model," *Computers & Structures*, vol. 86, no. 13-14, pp. 1503-1516, 2008.
-   *Used for: the compromise between shortest path and minimum curvature.*
-6. TUM Institute of Automotive Technology, *global_racetrajectory_optimization*. https://github.com/TUMFTM/global_racetrajectory_optimization
-   *Used for: comparison point (open-source min-curvature and min-time tools).*
-7. TUM Institute of Automotive Technology, *Race Track Database*. https://github.com/TUMFTM/racetrack-database
+`[TODO: every reference below must be checked against the original source (authors, venue, year, DOI) before submission. New references added in the Nov 2026 revision are marked (unverified).]`
+
+1. A. Liniger, A. Domahidi, and M. Morari, "Optimization-based autonomous racing of 1:43 scale RC cars," *Optimal Control Applications and Methods*, vol. 36, no. 5, pp. 628-647, 2015. DOI: 10.1002/oca.2123 (unverified)
+   *Used for: MPCC formulation that maximizes progress along the track (Layer 3).*
+2. J. B. Rawlings, D. Q. Mayne, and M. M. Diehl, *Model Predictive Control: Theory, Computation, and Design*, 2nd ed. Nob Hill Publishing, 2017. (unverified)
+   *Used for: MPC fundamentals, receding horizon, terminal constraints.*
+3. R. Rajamani, *Vehicle Dynamics and Control*, 2nd ed. Springer, 2012. (unverified)
+   *Used for: kinematic and dynamic bicycle models, path-following error dynamics.*
+4. A. Heilmeier, A. Wischnewski, L. Hermansdorfer, J. Betz, M. Lienkamp, and B. Lohmann, "Minimum curvature trajectory planning and control for an autonomous race car," *Vehicle System Dynamics*, vol. 58, no. 10, 2020. DOI: 10.1080/00423114.2019.1631455
+   *Used for: min-curvature QP and forward-backward speed profile (Layer 0).*
+5. TUM Institute of Automotive Technology, *global_racetrajectory_optimization*. https://github.com/TUMFTM/global_racetrajectory_optimization
+   *Used for: comparison point for the Layer 0 reference.*
+6. TUM Institute of Automotive Technology, *Race Track Database*. https://github.com/TUMFTM/racetrack-database
    *Used for: track data.*
+7. MathWorks, Model Predictive Control Toolbox documentation and path-following examples. `[TODO: add exact example names and URLs after checking availability in our release]`
 8. Earlier Project 208 submissions:
    - G. Shetty, https://github.com/putta54/MW208_Raceline_Optimization
    - A. Rodriguez, https://github.com/Arttrm/MW_EiI_208_Trajectory_Planning_and_Tracking
@@ -352,11 +393,11 @@ To use your own data, provide a vehicle struct (Section 4.1) and a track CSV wit
 9. MathWorks, *Project 208: Path Planning for Autonomous Race Cars*. https://github.com/mathworks/MathWorks-Excellence-in-Innovation/tree/main/projects/Path%20Planning%20for%20Autonomous%20Race%20Cars
 10. MathWorks, *Global Student Challenge 2026*. https://www.mathworks.com/academia/students/competitions/student-challenge/global-student-challenge.html
 
-`[TODO: add the full citation for arXiv:2602.15642 and arXiv:2601.21027 after reading them, if they are used.]`
+`[TODO: add racing MPC papers found in the literature search, especially work on limited preview, robustness, and real-time solvers.]`
 
 ## Acknowledgements
 
-Built for the MathWorks Global Student Challenge 2026. We thank `[TODO: academic advisor, if any]` for guidance on control design; all code and models in this repository were written by the team. Earlier Project 208 contributors and the TUMFTM and TU/e groups made their work public, and it informed our literature review.
+Built for the MathWorks Global Student Challenge 2026. We thank `[TODO: academic advisor]` for guidance on control design and for the feedback that redirected this project toward closed-loop control; all code and models in this repository were written by the team. Earlier Project 208 contributors and the TUMFTM group made their work public, and it informed our literature review.
 
 ## Licence
 
